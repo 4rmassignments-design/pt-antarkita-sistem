@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
 from datetime import date, datetime
-from streamlit_gsheets import GSheetsConnection
+from supabase import create_client
 
 st.set_page_config(page_title="PT AntarKita | Ekspedisi Terpadu", page_icon="📦", layout="wide")
 
@@ -12,16 +12,16 @@ SERVICES = {
     "Same Day": {"tarif": 20000, "biaya": 9000, "estimasi": "Hari yang sama"},
 }
 
-conn = st.connection("gsheets", type=GSheetsConnection)
+supabase = create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
 
 def rupiah(v):
     return "Rp" + f"{int(v):,}".replace(",", ".")
 
 def status_otomatis(row):
-    if str(row.get("Status")) == "Dibatalkan":
+    if str(row.get("status")) == "Dibatalkan":
         return "Dibatalkan"
     try:
-        selisih = (datetime.now() - pd.to_datetime(row["Waktu Pesan"])).total_seconds()
+        selisih = (datetime.now() - pd.to_datetime(row["waktu_pesan"])).total_seconds()
         if selisih < 15:
             return "Menunggu Penjemputan"
         elif selisih < 30:
@@ -30,54 +30,30 @@ def status_otomatis(row):
             return "Dalam Perjalanan"
         return "Terkirim"
     except Exception:
-        return row.get("Status", "Diproses di Gudang")
+        return row.get("status", "Diproses di Gudang")
 
 def load_shipments():
-    cols = ["No. Resi", "Tanggal", "Pelanggan", "No. HP", "Tujuan", "Layanan", "Jumlah Paket", "Tarif", "Pendapatan", "Biaya Operasional", "Status", "Waktu Pesan"]
-    df = conn.read(worksheet="shipments", ttl=0)
-    if df is None or df.dropna(how="all").empty:
-        return pd.DataFrame(columns=cols)
-    df = df.dropna(how="all")
-    for c in cols:
-        if c not in df.columns:
-            df[c] = ""
-    df["Tanggal"] = pd.to_datetime(df["Tanggal"]).dt.date
-    for c in ["Jumlah Paket", "Tarif", "Pendapatan", "Biaya Operasional"]:
-        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0).astype(int)
-    df["Status"] = df.apply(status_otomatis, axis=1)
+    res = supabase.table("shipments").select("*").order("id").execute()
+    if not res.data:
+        return pd.DataFrame()
+    df = pd.DataFrame(res.data)
+    df["tanggal"] = pd.to_datetime(df["tanggal"]).dt.date
+    df["status"] = df.apply(status_otomatis, axis=1)
     return df
 
 def load_expenses():
-    cols = ["Tanggal", "Kategori", "Keterangan", "Nominal"]
-    df = conn.read(worksheet="expenses", ttl=0)
-    if df is None or df.dropna(how="all").empty:
-        return pd.DataFrame(columns=cols)
-    df = df.dropna(how="all")
-    df["Tanggal"] = pd.to_datetime(df["Tanggal"]).dt.date
-    df["Nominal"] = pd.to_numeric(df["Nominal"], errors="coerce").fillna(0).astype(int)
+    res = supabase.table("expenses").select("*").order("id").execute()
+    if not res.data:
+        return pd.DataFrame()
+    df = pd.DataFrame(res.data)
+    df["tanggal"] = pd.to_datetime(df["tanggal"]).dt.date
     return df
 
 def load_settings():
-    df = conn.read(worksheet="settings", ttl=0)
-    res = {"modal_awal": 5000000, "target_harian": 30}
-    if df is not None and not df.dropna(how="all").empty:
-        for _, r in df.dropna(how="all").iterrows():
-            res[str(r["Key"])] = int(r["Value"])
-    return res
-
-def save_shipments(df):
-    d = df.copy()
-    d["Tanggal"] = d["Tanggal"].astype(str)
-    d["Waktu Pesan"] = d["Waktu Pesan"].astype(str)
-    conn.update(worksheet="shipments", data=d)
-
-def save_expenses(df):
-    d = df.copy()
-    d["Tanggal"] = d["Tanggal"].astype(str)
-    conn.update(worksheet="expenses", data=d)
-
-def save_settings(modal, target):
-    conn.update(worksheet="settings", data=pd.DataFrame([{"Key": "modal_awal", "Value": int(modal)}, {"Key": "target_harian", "Value": int(target)}]))
+    res = supabase.table("settings").select("*").eq("id", 1).execute()
+    if res.data:
+        return res.data[0]["modal_awal"], res.data[0]["target_harian"]
+    return 5000000, 30
 
 with st.sidebar:
     st.title("📦 PT AntarKita")
@@ -104,8 +80,13 @@ if akses == "👤 Portal Pelanggan":
                     resi = f"AK-{date.today():%y%m%d}-{len(df_s)+1:04d}"
                     srv = SERVICES[layanan]
                     total = srv["tarif"] * int(qty)
-                    baru = pd.DataFrame([{"No. Resi": resi, "Tanggal": date.today(), "Pelanggan": nama.strip(), "No. HP": hp.strip(), "Tujuan": tujuan.strip(), "Layanan": layanan, "Jumlah Paket": int(qty), "Tarif": srv["tarif"], "Pendapatan": total, "Biaya Operasional": srv["biaya"] * int(qty), "Status": "Menunggu Penjemputan", "Waktu Pesan": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}])
-                    save_shipments(pd.concat([df_s, baru], ignore_index=True))
+                    supabase.table("shipments").insert({
+                        "no_resi": resi, "tanggal": str(date.today()), "pelanggan": nama.strip(),
+                        "no_hp": hp.strip(), "tujuan": tujuan.strip(), "layanan": layanan,
+                        "jumlah_paket": int(qty), "tarif": srv["tarif"], "pendapatan": total,
+                        "biaya_operasional": srv["biaya"] * int(qty), "status": "Menunggu Penjemputan",
+                        "waktu_pesan": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    }).execute()
                     st.success(f"Pesanan masuk ke pusat! Nomor Resi Anda: **{resi}** (Total: {rupiah(total)})")
         st.subheader("Menu Layanan & Tarif")
         cols = st.columns(len(SERVICES))
@@ -120,10 +101,10 @@ if akses == "👤 Portal Pelanggan":
         if c2.button("🔄 Refresh Status Live", type="primary"):
             st.rerun()
         df_s = load_shipments()
-        if cari:
-            hasil = df_s[df_s["No. Resi"].astype(str).str.contains(cari.strip(), case=False, na=False)]
+        if cari and not df_s.empty:
+            hasil = df_s[df_s["no_resi"].str.contains(cari.strip(), case=False, na=False)]
             if not hasil.empty:
-                st.dataframe(hasil[["No. Resi", "Tanggal", "Pelanggan", "Tujuan", "Layanan", "Jumlah Paket", "Status"]], use_container_width=True, hide_index=True)
+                st.dataframe(hasil[["no_resi", "tanggal", "pelanggan", "tujuan", "layanan", "jumlah_paket", "status"]], use_container_width=True, hide_index=True)
             else:
                 st.warning("Nomor resi tidak ditemukan.")
 
@@ -136,19 +117,18 @@ else:
     menu = st.sidebar.radio("NAVIGASI PUSAT", ["Dashboard", "Input Pengiriman", "Data Pengiriman", "Layanan & Tarif", "Pengeluaran", "Laporan Keuangan", "Pengaturan"])
     df_s = load_shipments()
     df_e = load_expenses()
-    cfg = load_settings()
-    modal_awal, target_harian = cfg["modal_awal"], cfg["target_harian"]
+    modal_awal, target_harian = load_settings()
 
     if menu == "Dashboard":
         st.header("📊 Dashboard Perusahaan Pusat")
         today = date.today()
-        s_today = df_s[df_s["Tanggal"] == today] if not df_s.empty else df_s
-        e_today = df_e[df_e["Tanggal"] == today] if not df_e.empty else df_e
-        pkt = int(s_today["Jumlah Paket"].sum()) if not s_today.empty else 0
-        rev = int(s_today["Pendapatan"].sum()) if not s_today.empty else 0
-        cost = (int(s_today["Biaya Operasional"].sum()) if not s_today.empty else 0) + (int(e_today["Nominal"].sum()) if not e_today.empty else 0)
+        s_today = df_s[df_s["tanggal"] == today] if not df_s.empty else df_s
+        e_today = df_e[df_e["tanggal"] == today] if not df_e.empty else df_e
+        pkt = int(s_today["jumlah_paket"].sum()) if not s_today.empty else 0
+        rev = int(s_today["pendapatan"].sum()) if not s_today.empty else 0
+        cost = (int(s_today["biaya_operasional"].sum()) if not s_today.empty else 0) + (int(e_today["nominal"].sum()) if not e_today.empty else 0)
         laba_hari = rev - cost
-        laba_total = (int(df_s["Pendapatan"].sum()) if not df_s.empty else 0) - ((int(df_s["Biaya Operasional"].sum()) if not df_s.empty else 0) + (int(df_e["Nominal"].sum()) if not df_e.empty else 0))
+        laba_total = (int(df_s["pendapatan"].sum()) if not df_s.empty else 0) - ((int(df_s["biaya_operasional"].sum()) if not df_s.empty else 0) + (int(df_e["nominal"].sum()) if not df_e.empty else 0))
 
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Paket Hari Ini", f"{pkt} paket", f"Target {target_harian}")
@@ -166,7 +146,7 @@ else:
 
         st.subheader("Pesanan Terbaru Masuk (Semua Perangkat)")
         if not df_s.empty:
-            st.dataframe(df_s.iloc[::-1].head(10).drop(columns=["Waktu Pesan"], errors="ignore"), use_container_width=True, hide_index=True)
+            st.dataframe(df_s.iloc[::-1].head(10).drop(columns=["id", "waktu_pesan"], errors="ignore"), use_container_width=True, hide_index=True)
 
     elif menu == "Input Pengiriman":
         st.header("➕ Input Pengiriman Loket")
@@ -177,24 +157,27 @@ else:
             tgl = st.date_input("Tanggal", value=date.today())
             layanan = st.selectbox("Layanan", list(SERVICES.keys()))
             qty = st.number_input("Jumlah Paket", min_value=1, value=1)
-            if st.form_submit_button("Simpan Transaksi", type="primary"):
-                if nama.strip() and tujuan.strip():
-                    srv = SERVICES[layanan]
-                    baru = pd.DataFrame([{"No. Resi": f"AK-{date.today():%y%m%d}-{len(df_s)+1:04d}", "Tanggal": tgl, "Pelanggan": nama.strip(), "No. HP": hp.strip(), "Tujuan": tujuan.strip(), "Layanan": layanan, "Jumlah Paket": int(qty), "Tarif": srv["tarif"], "Pendapatan": srv["tarif"] * int(qty), "Biaya Operasional": srv["biaya"] * int(qty), "Status": "Menunggu Penjemputan", "Waktu Pesan": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}])
-                    save_shipments(pd.concat([df_s, baru], ignore_index=True))
-                    st.success("Tersimpan ke database pusat!")
-                    st.rerun()
+            if st.form_submit_button("Simpan Transaksi", type="primary") and nama.strip() and tujuan.strip():
+                srv = SERVICES[layanan]
+                supabase.table("shipments").insert({
+                    "no_resi": f"AK-{date.today():%y%m%d}-{len(df_s)+1:04d}", "tanggal": str(tgl),
+                    "pelanggan": nama.strip(), "no_hp": hp.strip(), "tujuan": tujuan.strip(),
+                    "layanan": layanan, "jumlah_paket": int(qty), "tarif": srv["tarif"],
+                    "pendapatan": srv["tarif"] * int(qty), "biaya_operasional": srv["biaya"] * int(qty),
+                    "status": "Menunggu Penjemputan", "waktu_pesan": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                }).execute()
+                st.success("Tersimpan ke database pusat!")
+                st.rerun()
 
     elif menu == "Data Pengiriman":
         st.header("📋 Data Pengiriman Pusat")
         if st.button("🔄 Refresh Status Otomatis"):
             st.rerun()
         if not df_s.empty:
-            st.dataframe(df_s.drop(columns=["Waktu Pesan"], errors="ignore"), use_container_width=True, hide_index=True)
-            resi_batal = st.selectbox("Batalkan Pesanan (Manual Override)", df_s["No. Resi"].tolist())
+            st.dataframe(df_s.drop(columns=["id", "waktu_pesan"], errors="ignore"), use_container_width=True, hide_index=True)
+            resi_batal = st.selectbox("Batalkan Pesanan (Manual Override)", df_s["no_resi"].tolist())
             if st.button("Batalkan Pesanan"):
-                df_s.loc[df_s["No. Resi"] == resi_batal, "Status"] = "Dibatalkan"
-                save_shipments(df_s)
+                supabase.table("shipments").update({"status": "Dibatalkan"}).eq("no_resi", resi_batal).execute()
                 st.rerun()
 
     elif menu == "Layanan & Tarif":
@@ -210,21 +193,20 @@ else:
             ket = st.text_input("Keterangan")
             nom = st.number_input("Nominal (Rp)", min_value=1, value=50000, step=5000)
             if st.form_submit_button("Simpan Pengeluaran", type="primary") and ket.strip():
-                baru = pd.DataFrame([{"Tanggal": tgl, "Kategori": kat, "Keterangan": ket.strip(), "Nominal": int(nom)}])
-                save_expenses(pd.concat([df_e, baru], ignore_index=True))
+                supabase.table("expenses").insert({"tanggal": str(tgl), "kategori": kat, "keterangan": ket.strip(), "nominal": int(nom)}).execute()
                 st.rerun()
         if not df_e.empty:
-            st.dataframe(df_e, use_container_width=True, hide_index=True)
+            st.dataframe(df_e.drop(columns=["id"], errors="ignore"), use_container_width=True, hide_index=True)
 
     elif menu == "Laporan Keuangan":
         st.header("📈 Laporan Untung Rugi Harian / Periode")
         c1, c2 = st.columns(2)
         d1 = c1.date_input("Dari Tanggal", value=date.today())
         d2 = c2.date_input("Sampai Tanggal", value=date.today())
-        sp = df_s[(df_s["Tanggal"] >= d1) & (df_s["Tanggal"] <= d2) & (df_s["Status"] != "Dibatalkan")] if not df_s.empty else df_s
-        ep = df_e[(df_e["Tanggal"] >= d1) & (df_e["Tanggal"] <= d2)] if not df_e.empty else df_e
-        rev = int(sp["Pendapatan"].sum()) if not sp.empty else 0
-        cost = (int(sp["Biaya Operasional"].sum()) if not sp.empty else 0) + (int(ep["Nominal"].sum()) if not ep.empty else 0)
+        sp = df_s[(df_s["tanggal"] >= d1) & (df_s["tanggal"] <= d2) & (df_s["status"] != "Dibatalkan")] if not df_s.empty else df_s
+        ep = df_e[(df_e["tanggal"] >= d1) & (df_e["tanggal"] <= d2)] if not df_e.empty else df_e
+        rev = int(sp["pendapatan"].sum()) if not sp.empty else 0
+        cost = (int(sp["biaya_operasional"].sum()) if not sp.empty else 0) + (int(ep["nominal"].sum()) if not ep.empty else 0)
         profit = rev - cost
         m1, m2, m3 = st.columns(3)
         m1.metric("Pendapatan Kotor", rupiah(rev))
@@ -237,6 +219,6 @@ else:
             m = st.number_input("1. Modal Awal Perusahaan (Rp)", min_value=0, value=modal_awal, step=100000)
             t = st.number_input("3. Target Paket Harian", min_value=1, value=target_harian, step=1)
             if st.form_submit_button("Simpan Pengaturan", type="primary"):
-                save_settings(m, t)
+                supabase.table("settings").update({"modal_awal": int(m), "target_harian": int(t)}).eq("id", 1).execute()
                 st.success("Tersimpan ke database pusat!")
                 st.rerun()
