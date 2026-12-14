@@ -5,7 +5,7 @@ from supabase import create_client
 
 st.set_page_config(page_title="PT AntarKita | Ekspedisi Terpadu", page_icon="📦", layout="wide")
 
-ADMIN_PASSWORD = "admin123"
+ADMIN_PASSWORD = "AntarKita2026"
 SERVICES = {
     "Reguler": {"tarif": 10000, "biaya": 4000, "estimasi": "2–3 hari"},
     "Express": {"tarif": 15000, "biaya": 6000, "estimasi": "1 hari"},
@@ -95,7 +95,7 @@ if akses == "👤 Portal Pelanggan":
 
     else:
         st.header("🔍 Lacak Status Paket (Real-Time)")
-        st.caption("Status otomatis berubah tiap 15 detik (Menunggu -> Gudang -> Perjalanan -> Terkirim).")
+       st.caption("Pantau posisi terkini pengiriman paket Anda.")).
         c1, c2 = st.columns([3, 1])
         cari = c1.text_input("Masukkan Nomor Resi")
         if c2.button("🔄 Refresh Status Live", type="primary"):
