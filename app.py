@@ -10,7 +10,6 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# ---------- KONFIGURASI ----------
 ADMIN_PASSWORD = "admin123"
 
 DEFAULT_SERVICES = {
@@ -22,7 +21,6 @@ DEFAULT_SERVICES = {
 if "services" not in st.session_state:
     st.session_state.services = DEFAULT_SERVICES.copy()
 
-# ---------- KONEKSI GOOGLE SHEETS ----------
 conn = st.connection("gsheets", type=GSheetsConnection)
 
 def hitung_status_otomatis(row):
@@ -102,7 +100,6 @@ def save_settings(modal, target):
     ])
     conn.update(worksheet="settings", data=df_set)
 
-# ---------- STYLE ----------
 st.markdown("""
 <style>
     @import url('https://googleapis.com');
@@ -134,7 +131,6 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# ---------- FUNGSI BANTU ----------
 def rupiah(value):
     return "Rp" + f"{int(value):,}".replace(",", ".")
 
@@ -147,7 +143,6 @@ def page_header(kicker, title, description):
     st.markdown(f'<div class="page-title">{title}</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="page-desc">{description}</div>', unsafe_allow_html=True)
 
-# ---------- SIDEBAR ----------
 with st.sidebar:
     st.markdown('<div class="brand">📦 AntarKita</div>', unsafe_allow_html=True)
     st.markdown('<div class="brand-sub">SISTEM EKSPEDISI TERPADU</div>', unsafe_allow_html=True)
@@ -155,9 +150,6 @@ with st.sidebar:
     akses = st.radio("MODE PENGGUNA", ["👤 Portal Pelanggan", "🔐 Admin Perusahaan"])
     st.markdown("---")
 
-# ==========================================================
-# MODE 1: PORTAL PELANGGAN
-# ==========================================================
 if akses == "👤 Portal Pelanggan":
     with st.sidebar:
         menu_pelanggan = st.radio("MENU PELANGGAN", ["Kirim Paket Baru", "Lacak Paket (Cek Resi)"])
@@ -229,4 +221,10 @@ if akses == "👤 Portal Pelanggan":
                 st.rerun()
 
         df_ship = load_shipments()
-            if cari_resi:
+        if cari_resi:
+            if df_ship.empty:
+                st.warning("Belum ada data pengiriman di sistem.")
+            else:
+                hasil = df_ship[df_ship["No. Resi"].astype(str).str.contains(cari_resi.strip(), case=False, na=False)]
+                if not hasil.empty:
+                    st.dataframe(
